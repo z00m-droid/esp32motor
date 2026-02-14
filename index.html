@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Motor Control - MQTT</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        
+        .container {
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            max-width: 500px;
+            width: 90%;
+        }
+        
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 30px;
+            font-size: 2.5em;
+        }
+        
+        .status-panel {
+            background: #f0f0f0;
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 30px;
+            text-align: center;
+        }
+        
+        .status-led {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+        
+        .status-connected {
+            background-color: #4CAF50;
+            box-shadow: 0 0 10px #4CAF50;
+        }
+        
+        .status-disconnected {
+            background-color: #f44336;
+            box-shadow: 0 0 10px #f44336;
+        }
+        
+        .control-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 15px;
+            margin: 30px 0;
+        }
+        
+        .control-btn {
+            aspect-ratio: 1;
+            border: none;
+            border-radius: 15px;
+            font-size: 2em;
+            font-weight: bold;
+            color: white;
+            cursor: pointer;
+            transition: all 0.2s;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+        }
+        
+        .control-btn:active {
+            transform: scale(0.95);
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+        }
+        
+        .control-btn.forward {
+            background: linear-gradient(145deg, #4CAF50, #45a049);
+        }
+        
+        .control-btn.backward {
+            background: linear-gradient(145deg, #f44336, #d32f2f);
+        }
+        
+        .control-btn.stop {
+            background: linear-gradient(145deg, #ff9800, #f57c00);
+            grid-column: 2;
+        }
+        
+        .speed-panel {
+            background: #f0f0f0;
+            border-radius: 10px;
+            padding: 20px;
+            margin: 20px 0;
+        }
+        
+        .speed-btn {
+            padding: 15px 30px;
+            margin: 0 10px;
+            border: none;
+            border-radius: 10px;
+            font-size: 1.1em;
+            font-weight: bold;
+            color: white;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .speed-btn.full {
+            background: linear-gradient(145deg, #9c27b0, #7b1fa2);
+        }
+        
+        .speed-btn.half {
+            background: linear-gradient(145deg, #2196F3, #1976D2);
+        }
+        
+        .speed-btn.active {
+            transform: scale(1.05);
+            box-shadow: 0 0 20px currentColor;
+        }
+        
+        .info {
+            text-align: center;
+            margin-top: 20px;
+            color: #666;
+            font-size: 0.9em;
+        }
+    </style>
+    <!-- MQTT WebSocket клиент -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>🚗 Motor Control</h1>
+        
+        <div class="status-panel">
+            <span class="status-led" id="statusLed"></span>
+            <span id="statusText">Подключение...</span>
+        </div>
+        
+        <div class="speed-panel">
+            <button class="speed-btn full" id="speedFull" onclick="setSpeed('full')">Full Speed</button>
+            <button class="speed-btn half" id="speedHalf" onclick="setSpeed('half')">Half Speed</button>
+        </div>
+        
+        <div class="control-grid">
+            <div></div>
+            <button class="control-btn forward" id="btnForward" onclick="sendCommand('FORWARD')">↑</button>
+            <div></div>
+            
+            <button class="control-btn backward" id="btnLeft" onclick="sendCommand('LEFT')">←</button>
+            <button class="control-btn stop" id="btnStop" onclick="sendCommand('STOP')">⏹</button>
+            <button class="control-btn backward" id="btnRight" onclick="sendCommand('RIGHT')">→</button>
+            
+            <div></div>
+            <button class="control-btn backward" id="btnBackward" onclick="sendCommand('BACKWARD')">↓</button>
+            <div></div>
+        </div>
+        
+        <div class="info">
+            <p>Статус: <span id="motorStatus">-</span></p>
+            <p>Подключено к: <span id="brokerInfo">HiveMQ Cloud</span></p>
+        </div>
+    </div>
+
+    <script>
+        // Конфигурация MQTT
+        const mqttConfig = {
+            host: 'a2891f57ac894863b3e749e5299a727c.s1.eu.hivemq.cloud',
+            port: 8884,  // WebSocket порт
+            username: 'esp32_motor',
+            password: 'Stalker303300/',
+            clientId: 'webclient_' + Math.random().toString(16).substr(2, 8)
+        };
+        
+        let client = null;
+        let currentSpeed = 'full';
+        let isConnected = false;
+        
+        // Подключение к MQTT
+        function connectMQTT() {
+            const url = `wss://${mqttConfig.host}:${mqttConfig.port}/mqtt`;
+            
+            client = mqtt.connect(url, {
+                clientId: mqttConfig.clientId,
+                username: mqttConfig.username,
+                password: mqttConfig.password,
+                clean: true
+            });
+            
+            client.on('connect', function() {
+                console.log('Connected to MQTT');
+                updateStatus(true);
+                
+                // Подписываемся на статус мотора
+                client.subscribe('motor/status');
+            });
+            
+            client.on('message', function(topic, message) {
+                if (topic === 'motor/status') {
+                    document.getElementById('motorStatus').textContent = message.toString();
+                }
+            });
+            
+            client.on('error', function(error) {
+                console.error('MQTT Error:', error);
+                updateStatus(false);
+            });
+            
+            client.on('close', function() {
+                updateStatus(false);
+            });
+        }
+        
+        // Обновление статуса подключения
+        function updateStatus(connected) {
+            isConnected = connected;
+            const led = document.getElementById('statusLed');
+            const text = document.getElementById('statusText');
+            
+            if (connected) {
+                led.className = 'status-led status-connected';
+                text.textContent = 'Подключено к MQTT брокеру';
+            } else {
+                led.className = 'status-led status-disconnected';
+                text.textContent = 'Отключено. Переподключение...';
+            }
+        }
+        
+        // Отправка команды
+        function sendCommand(direction) {
+            if (!client || !isConnected) {
+                alert('Нет подключения к MQTT брокеру');
+                return;
+            }
+            
+            let command;
+            if (direction === 'STOP') {
+                command = 'STOP';
+            } else {
+                command = direction + '_' + currentSpeed.toUpperCase();
+            }
+            
+            client.publish('motor/command', command);
+            
+            // Визуальная обратная связь
+            const btn = document.getElementById('btn' + direction.charAt(0) + direction.slice(1).toLowerCase());
+            if (btn) {
+                btn.style.transform = 'scale(0.95)';
+                setTimeout(() => {
+                    btn.style.transform = '';
+                }, 200);
+            }
+        }
+        
+        // Установка скорости
+        function setSpeed(speed) {
+            currentSpeed = speed;
+            
+            // Подсветка активной кнопки
+            document.getElementById('speedFull').classList.remove('active');
+            document.getElementById('speedHalf').classList.remove('active');
+            document.getElementById('speed' + speed.charAt(0).toUpperCase() + speed.slice(1)).classList.add('active');
+        }
+        
+        // Поддержка клавиатуры
+        document.addEventListener('keydown', function(e) {
+            e.preventDefault();
+            
+            switch(e.key.toLowerCase()) {
+                case 'w':
+                case 'arrowup':
+                    sendCommand('FORWARD');
+                    break;
+                case 's':
+                case 'arrowdown':
+                    sendCommand('BACKWARD');
+                    break;
+                case 'a':
+                case 'arrowleft':
+                    sendCommand('LEFT');
+                    break;
+                case 'd':
+                case 'arrowright':
+                    sendCommand('RIGHT');
+                    break;
+                case ' ':
+                case 'space':
+                    sendCommand('STOP');
+                    break;
+            }
+        });
+        
+        // Подключаемся при загрузке
+        window.onload = function() {
+            connectMQTT();
+            setSpeed('full');
+            
+            // Периодическая проверка подключения
+            setInterval(function() {
+                if (!isConnected) {
+                    connectMQTT();
+                }
+            }, 5000);
+        };
+    </script>
+</body>
+</html>
